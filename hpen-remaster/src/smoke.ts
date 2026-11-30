@@ -19,6 +19,108 @@ export async function runSmoke(panel: BrowserWindow, invokeModeShortcut: () => v
     while(Date.now()<deadline) { if(await js(code)) return; await new Promise(r=>setTimeout(r,150)); }
     throw new Error(`Timed out: ${code}; status=${await js('document.getElementById("status").textContent')}`);
   };
+  await waitFor(`(()=>{const c=document.getElementById('canvas');return c.width===Math.round(c.clientWidth*devicePixelRatio)&&c.height===Math.round(c.clientHeight*devicePixelRatio)&&c.width>400&&c.height>400})()`);
+  if(process.env.HPEN_CAPTURE_INLINE_ONLY==='1'||process.env.HPEN_MAGNIFIER_ONLY==='1') {
+    const magnifier=process.env.HPEN_MAGNIFIER_ONLY==='1';
+    await waitFor('document.getElementById("display").options.length > 0');
+    const previousClipboard=clipboard.readImage();
+    try {
+      if(magnifier) {
+        await js('document.getElementById("start").click()');
+        await waitFor('document.body.classList.contains("magnifier-live")');
+        await js('document.dispatchEvent(new KeyboardEvent("keydown",{key:" ",code:"Space",bubbles:true}))');
+        await waitFor('document.getElementById("freeze").textContent === "실시간 복귀"');
+        checks.push('Space freezes the magnifier and enables annotation');
+      }
+      await js(`(()=>{document.getElementById('color').value='#ff00ff';const c=document.getElementById('canvas');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:200,clientY:220,button:0,pointerId:91}));c.dispatchEvent(new PointerEvent('pointermove',{clientX:400,clientY:220,pointerId:91}));c.dispatchEvent(new PointerEvent('pointerup',{pointerId:91}));})()`);
+      await waitFor(`(()=>{const c=document.getElementById('canvas'),p=c.getContext('2d').getImageData(Math.round(300*devicePixelRatio),Math.round(220*devicePixelRatio),1,1).data;return p[0]>200&&p[1]<80&&p[2]>200})()`);
+      const started=performance.now();
+      await js('document.getElementById("capture").click()');
+      await waitFor('document.querySelector(".capture-selection-layer")?.dataset.ready === "true"');
+      checks.push(`${magnifier?'frozen':'direct'} capture selection ready in ${Math.round(performance.now()-started)} ms`);
+      await js(`(()=>{const c=document.querySelector('.capture-selection-layer');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:150,clientY:180,button:0,pointerId:92}));c.dispatchEvent(new PointerEvent('pointermove',{clientX:450,clientY:280,pointerId:92}));c.dispatchEvent(new PointerEvent('pointerup',{clientX:450,clientY:280,button:0,pointerId:92}));})()`);
+      await waitFor('document.querySelector(".capture-selection-layer") === null && document.getElementById("status").textContent.includes("저장 완료")');
+      const folder=path.join(app.getPath('userData'),'captures'),files=(await readdir(folder)).filter(f=>f.endsWith('.png')).sort();
+      const saved=nativeImage.createFromBuffer(await readFile(path.join(folder,files.at(-1)!))),pixels=saved.toBitmap();
+      let magenta=false;for(let i=0;i<pixels.length;i+=4)if(pixels[i]>200&&pixels[i+1]<80&&pixels[i+2]>200){magenta=true;break;}
+      assert.equal(magenta,true,'saved crop includes visible annotation');
+      assert.deepEqual(clipboard.readImage().getSize(),saved.getSize());
+      checks.push('selected crop saves with ink and is copied to clipboard');
+      if(magnifier) {
+        await js('document.dispatchEvent(new KeyboardEvent("keydown",{key:" ",code:"Space",bubbles:true}))');
+        await waitFor('document.body.classList.contains("magnifier-live")');
+        checks.push('Space resumes live magnification after annotation capture');
+      }
+    } finally {clipboard.writeImage(previousClipboard);}
+    return checks;
+  }
+  if(process.env.HPEN_INK_REOPEN_ONLY==='1') {
+    await waitFor('document.getElementById("display").options.length > 0');
+    const marker=`(()=>{const c=document.getElementById('canvas');return c.getContext('2d').getImageData(Math.round(350*devicePixelRatio),Math.round(350*devicePixelRatio),1,1).data[3]})()`;
+    const nativeAlpha=async()=>{
+      const image=await panel.webContents.capturePage({x:345,y:345,width:10,height:10});
+      const size=image.getSize(),bitmap=image.toBitmap();
+      return bitmap[(Math.floor(size.height/2)*size.width+Math.floor(size.width/2))*4+3];
+    };
+    for(const ending of ['escape','button','active-drag']) {
+      await js(`(()=>{document.getElementById('color').value='#ff0000';const c=document.getElementById('canvas');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:300,clientY:350,button:0,pointerId:81}));c.dispatchEvent(new PointerEvent('pointermove',{clientX:400,clientY:350,pointerId:81}));c.dispatchEvent(new PointerEvent('pointerup',{pointerId:81}));})()`);
+      await waitFor(`${marker}>100`);
+      const paintDeadline=Date.now()+3000;
+      while(await nativeAlpha()<=100&&Date.now()<paintDeadline)await new Promise(r=>setTimeout(r,20));
+      assert.ok(await nativeAlpha()>100,'marker reaches the native composited frame');
+      if(ending==='active-drag')await js(`(()=>{const c=document.getElementById('canvas');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:350,clientY:350,button:0,pointerId:82,shiftKey:true}));c.dispatchEvent(new PointerEvent('pointermove',{clientX:350,clientY:400,pointerId:82,shiftKey:true}));})()`);
+      await js(ending==='button'?'document.getElementById("closeOverlay").click()':'document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true}))');
+      assert.ok(await js(marker)<20,'drawing data is cleared immediately');
+      const deadline=Date.now()+5000;
+      while(panel.isVisible()&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));
+      assert.equal(panel.isVisible(),false);
+      invokeModeShortcut();
+      while(panel.getOpacity()!==1&&Date.now()<deadline)await new Promise(r=>setTimeout(r,20));
+      assert.equal(panel.isVisible(),true);assert.equal(panel.getOpacity(),1);
+      await js(`document.getElementById('canvas').dispatchEvent(new PointerEvent('pointermove',{clientX:350,clientY:350,pointerId:82,shiftKey:true}))`);
+      assert.ok(await js(marker)<20,'old drag cannot resurrect cleared shapes');
+      assert.ok(await nativeAlpha()<20,'reopened native frame contains no previous stroke');
+      checks.push(`${ending}: reopening has no previous ink in canvas or native frame`);
+      if(ending!=='active-drag') {
+        await js('document.dispatchEvent(new KeyboardEvent("keydown",{code:"KeyR",key:"r",ctrlKey:true,bubbles:true}))');
+        await waitFor(`${marker}>100`);
+        checks.push(`${ending}: Ctrl+R explicitly restores the finished drawing`);
+      }
+    }
+    return checks;
+  }
+  if(process.env.HPEN_CAPTURE_GEOMETRY_ONLY==='1') {
+    await captureController.beginCapture();
+    const deadline=Date.now()+10000;
+    let selection:BrowserWindow|undefined;
+    while(Date.now()<deadline) {
+      selection=BrowserWindow.getAllWindows().find(w=>w.getTitle()==='hPen 영역 캡처');
+      if(selection) {
+        const bounds=selection.getBounds(),display=screen.getDisplayMatching(bounds);
+        if(bounds.width===display.bounds.width && bounds.height===display.bounds.height && await selection.webContents.executeJavaScript('document.getElementById("selection")?.dataset.ready === "true"'))break;
+      }
+      await new Promise(r=>setTimeout(r,100));
+    }
+    assert.ok(selection,'capture window exists: '+JSON.stringify(BrowserWindow.getAllWindows().map(w=>({title:w.getTitle(),bounds:w.getBounds(),full:w.isFullScreen(),url:w.webContents.getURL().slice(0,60)}))));
+    const display=screen.getDisplayMatching(selection.getBounds());
+    assert.deepEqual(selection.getBounds(),display.bounds);
+    assert.deepEqual(await selection.webContents.executeJavaScript('({width:innerWidth,height:innerHeight})'),display.size);
+    checks.push('capture selection covers the entire display including taskbar at original size');
+    const shade=await selection.webContents.executeJavaScript(`(async()=>{
+      const c=document.getElementById('selection'),ctx=c.getContext('2d'),source=await window.hpen.captureSource(),image=new Image();
+      await new Promise((resolve,reject)=>{image.onload=resolve;image.onerror=reject;image.src=source.data});
+      const original=document.createElement('canvas');original.width=Math.round(innerWidth*devicePixelRatio);original.height=Math.round(innerHeight*devicePixelRatio);const oc=original.getContext('2d');oc.drawImage(image,0,0,original.width,original.height);
+      const pixel=(context,x,y)=>Array.from(context.getImageData(Math.round(x*devicePixelRatio),Math.round(y*devicePixelRatio),1,1).data);
+      c.dispatchEvent(new PointerEvent('pointerdown',{clientX:50,clientY:60,button:0,pointerId:71}));
+      c.dispatchEvent(new PointerEvent('pointermove',{clientX:250,clientY:260,pointerId:71}));
+      return {inside:pixel(ctx,100,100),originalInside:pixel(oc,100,100),outside:pixel(ctx,20,200),originalOutside:pixel(oc,20,200)};
+    })()`);
+    assert.deepEqual(shade.inside,shade.originalInside);
+    for(let i=0;i<3;i++)assert.ok(Math.abs(shade.outside[i]-shade.originalOutside[i]*.42)<=2);
+    checks.push('selection stays at original brightness while the surrounding screen is darkened');
+    captureController.cancel();
+    return checks;
+  }
   await waitFor('document.getElementById("display").options.length > 0');
   assert.equal(panel.getTitle(), 'hPen');
   assert.equal(await js('document.body.classList.contains("overlay")'),true);
@@ -128,13 +230,13 @@ export async function runSmoke(panel: BrowserWindow, invokeModeShortcut: () => v
   checks.push('Space freezes magnification, restores the drawing cursor, and enables annotation/export');
   await js(`(()=>{const color=document.getElementById('color');color.value='#ff00ff';const c=document.getElementById('canvas'),x=Math.min(620,c.clientWidth-80),y=Math.min(300,c.clientHeight-80);c.dispatchEvent(new PointerEvent('pointerdown',{clientX:x-35,clientY:y,button:0,pointerId:41}));c.dispatchEvent(new PointerEvent('pointermove',{clientX:x+35,clientY:y,pointerId:41}));c.dispatchEvent(new PointerEvent('pointerup',{clientX:x+35,clientY:y,pointerId:41}));document.dispatchEvent(new KeyboardEvent('keydown',{code:'Backquote',key:'\`',bubbles:true}));})()`);
   await waitFor('document.querySelector(".capture-selection-layer")?.dataset.ready === "true"');
-  const frozenCapture=captureController.source(),frozenBitmap=nativeImage.createFromDataURL(frozenCapture.data).toBitmap();let frozenInk=false;
+  const frozenCapture=captureController.source(),frozenBitmap=nativeImage.createFromDataURL(frozenCapture.inkData!).toBitmap();let frozenInk=false;
   for(let index=0;index<frozenBitmap.length;index+=4)if(frozenBitmap[index]>200&&frozenBitmap[index+1]<80&&frozenBitmap[index+2]>200){frozenInk=true;break;}
   assert.equal(frozenInk,true);captureController.cancel();await waitFor('document.querySelector(".capture-selection-layer") === null && !document.body.classList.contains("capture-snapshot")');
   assert.equal(await js('document.getElementById("freeze").textContent'),'실시간 복귀');
   checks.push('frozen magnifier annotations can be captured with Backquote');
   await js('document.dispatchEvent(new KeyboardEvent("keydown",{key:" ",code:"Space",bubbles:true}))');
-  await waitFor('document.getElementById("freeze").textContent === "멈춤"');
+  await waitFor('document.getElementById("freeze").textContent === "멈춤 · 필기"');
   assert.equal(await js('document.body.classList.contains("magnifier-live")'),true);
   checks.push('Space resumes the live magnifier stream');
   await js('document.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",code:"Escape",bubbles:true}))');
@@ -238,7 +340,8 @@ export async function runSmoke(panel: BrowserWindow, invokeModeShortcut: () => v
       if(candidate && !candidate.webContents.isLoadingMainFrame()) {
         // The test launcher uses SW_HIDE; explicitly show the selection surface.
         if(!candidate.isVisible())candidate.show();
-        return candidate;
+        const ready=await candidate.webContents.executeJavaScript('document.getElementById("selection")?.dataset.ready === "true"');
+        if(ready && JSON.stringify(candidate.getBounds())===JSON.stringify(screen.getDisplayMatching(candidate.getBounds()).bounds))return candidate;
       }
       await new Promise(r=>setTimeout(r,80));
     }
@@ -262,17 +365,21 @@ export async function runSmoke(panel: BrowserWindow, invokeModeShortcut: () => v
     assert.ok(inkSource.inkData);
     assert.equal(await js('document.body.classList.contains("capture-snapshot")'),true);
     assert.equal(await js('getComputedStyle(document.querySelector(".tools")).display'),'none');
-    assert.equal(await js('document.querySelector(".capture-selection-layer").getContext("2d").getImageData(10,10,1,1).data[3]'),0);
-    const sourceImage=nativeImage.createFromDataURL(inkSource.data),probe=sourceImage.toBitmap();
+    assert.equal(await js('document.querySelector(".capture-selection-layer").getContext("2d").getImageData(10,10,1,1).data[3]'),255);
+    const sourceImage=nativeImage.createFromDataURL(inkSource.inkData!),probe=sourceImage.toBitmap();
     let capturedInk=false;for(let index=0;index<probe.length;index+=4)if(probe[index]>200&&probe[index+1]<80&&probe[index+2]>200){capturedInk=true;break;}
     assert.equal(capturedInk,true);
     await new Promise(r=>setTimeout(r,100));
-    await captureController.commitCapture({x:20,y:30,width:100,height:60});
+    await js(`(()=>{const c=document.querySelector('.capture-selection-layer');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:20,clientY:30,button:0,pointerId:93}));c.dispatchEvent(new PointerEvent('pointerup',{clientX:120,clientY:90,button:0,pointerId:93}));})()`);
     await waitFor('document.querySelector(".capture-selection-layer") === null && document.getElementById("status").textContent.includes("저장 완료")');
     checks.push('plain Backquote composites ink and saves inside the same overlay without hiding it');
     await captureController.beginCapture();
     let capture=await waitCapture();
     assert.ok(capture);
+    const captureDisplay=screen.getDisplayMatching(capture.getBounds());
+    assert.deepEqual(capture.getBounds(),captureDisplay.bounds);
+    assert.deepEqual(await capture.webContents.executeJavaScript('({width:innerWidth,height:innerHeight})'),captureDisplay.size);
+    checks.push('capture selection covers the full display including the taskbar without scaling to the work area');
     captureController.cancel();
     await waitFor('document.visibilityState === "visible"');
     checks.push('area capture opens and Escape/cancel restores transparent overlay');
@@ -281,7 +388,7 @@ export async function runSmoke(panel: BrowserWindow, invokeModeShortcut: () => v
     assert.ok(capture);
     const source=captureController.source();
     const sourceSize=nativeImage.createFromDataURL(source.data).getSize();
-    await captureController.commitCapture({x:20,y:30,width:100,height:60});
+    await capture.webContents.executeJavaScript(`(()=>{const c=document.getElementById('selection');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:20,clientY:30,button:0,pointerId:51}));c.dispatchEvent(new PointerEvent('pointerup',{clientX:120,clientY:90,button:0,pointerId:51}));})()`);
     await waitFor('document.getElementById("status").textContent.includes("저장 완료")');
     const folder=path.join(app.getPath('userData'),'captures');
     const files=(await readdir(folder)).filter(f=>f.endsWith('.png')).sort();

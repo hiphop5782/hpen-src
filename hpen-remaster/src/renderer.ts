@@ -3,7 +3,8 @@ import { shortcutFromEvent } from './shortcuts';
 import { legacyTools, legacyColors } from './legacy-keys';
 import { shapeHitTest, translateShape } from './shape-move';
 import { smoothStroke } from './stroke-smoothing';
-import { selectionRect, type Selection } from './capture-geometry';
+import { selectionRect, pixelSelection, type Selection } from './capture-geometry';
+import { drawCaptureSelection } from './capture-selection';
 const overlayMode = new URLSearchParams(location.search).get('mode') === 'overlay';
 if (overlayMode) document.body.classList.add('overlay');
 // One toolbar, rather than separate capture and drawing rows.
@@ -18,10 +19,10 @@ type Point = { x: number; y: number };
 type Shape = { tool: string; color: string; width: number; points: Point[]; text?: string; fontSize?:number };
 declare global { interface Window { hpen: {
   displays(): Promise<{ displays: Display[]; shortcutOK: boolean; shortcut: string; inputShortcut: string; overlayShortcutOK: boolean; captureShortcut:string;captureShortcutOK:boolean;selectedDisplay: string }>;
-  selectDisplay(id: string): Promise<void>; cursor(): Promise<Point | null>; hide(): Promise<void>;
+  selectDisplay(id: string): Promise<void>; cursor(): Promise<Point | null>; hide(): Promise<void>; endInk():Promise<void>;
   overlay(id: string): Promise<void>; overlayShortcut(): Promise<boolean>; toggleInput(): Promise<void>;
   toolbarInput(overToolbar: boolean): Promise<boolean>; captureProtection(active: boolean): Promise<void>; settings(): Promise<void>;
-  beginCapture(inkData?:string):Promise<void>; setCaptureComposite(data:string):Promise<void>; commitCapture(rect:Selection):Promise<string>; cancelCapture():Promise<void>;
+  beginCapture(inkData?:string,backgroundIncluded?:boolean):Promise<void>; setCaptureComposite(data:string):Promise<void>; commitCapture(rect:Selection,croppedData?:string):Promise<string>; cancelCapture():Promise<void>;
   shortcuts(magnify: string, input: string,capture:string): Promise<{ magnify: string; input: string;capture:string; failed: boolean }>;
   pin(value: boolean): Promise<void>; export(data: string, copy: boolean): Promise<boolean>;
   on(name: string, callback: (value?: boolean | string | object | null) => void): void;
@@ -57,7 +58,7 @@ const button = (id: string, disabled: boolean) => { el<HTMLButtonElement>(id).di
 function controls() {
   button('start', !!stream || busy); button('stop', !stream && !frozen); button('freeze', !stream || busy);
   display.disabled = !!stream || busy;
-  el('freeze').textContent = frozen ? '실시간 복귀' : '멈춤';
+  el('freeze').textContent = frozen ? '실시간 복귀' : '멈춤 · 필기';
   for (const id of ['copy','save','clear','undo','redo']) button(id, !frozen);
   document.querySelectorAll<HTMLButtonElement>('[data-tool]').forEach(b => b.disabled = !frozen);
   el('empty').hidden = !!stream || frozen;
@@ -185,12 +186,12 @@ async function dismissInk() {
     const dismissed=shapes.slice();
     stop();
     if(dismissed.length) lastDrawing=dismissed;
-    shapes=[]; history=[]; future=[]; draft=null;
-    // Update the backing canvas immediately, before Windows caches a hidden window.
+    shapes=[]; history=[]; future=[]; draft=null; moveDrag=null; heldTools.clear();
+    document.body.classList.remove('move-mode');selectTool('pen');
+    // Reallocate the backing surface as well as clearing drawing objects.
+    canvas.width=0;canvas.height=0;
     draw();
-    // Let Chromium present the cleared frame before hiding the native surface.
-    await new Promise<void>(resolve=>requestAnimationFrame(()=>setTimeout(resolve,0)));
-    await window.hpen.hide();
+    await window.hpen.endInk();
   } finally { dismissing=false; }
 }
 function drawShape(s: Shape) {
@@ -331,9 +332,10 @@ canvas.addEventListener('wheel', e => {
   status(`필기 두께 ${strokeWidth.value}px · Ctrl+휠은 돋보기`);
 }, {passive:false});
 el('start').onclick=()=>void start(); el('stop').onclick=stop; el('freeze').onclick=toggleFreeze;
+el('freeze').title='Space로 멈추면 확대 화면에 필기할 수 있습니다. 다시 Space를 누르면 실시간 복귀';
 el('overlay').onclick=async()=>{ try { await window.hpen.overlay(display.value); } catch(e) { status(`필기 화면 열기 실패: ${String(e)}`); } };
 el('inputMode').onclick=()=>{ commitText(); void window.hpen.toggleInput(); };
-el('closeOverlay').onclick=()=>{ commitText();stop();void window.hpen.hide(); };
+el('closeOverlay').onclick=()=>{ void dismissInk(); };
 el('settings').onclick=()=>{ stop(); void window.hpen.settings(); };
 el('applyKeys').onclick=async()=>{
   button('applyKeys',true);
@@ -384,7 +386,8 @@ async function beginInkCapture() {
   if(captureStarting||(stream&&!frozen))return;
   captureStarting=true;commitText();
   const captureButton=document.getElementById('capture') as HTMLButtonElement|null;if(captureButton)captureButton.disabled=true;
-  try {draw();await window.hpen.beginCapture(canvas.toDataURL('image/png'));}
+  status('캡처 준비 중…');
+  try {draw();await window.hpen.beginCapture(canvas.toDataURL('image/png'),!!stream&&frozen);}
   catch(error){status(`캡처 시작 실패: ${String(error)}`);}
   finally{captureStarting=false;if(captureButton)captureButton.disabled=false;}
 }
@@ -397,24 +400,30 @@ function showCaptureSelection(source:{data:string;inkData:string;logical:{width:
   let anchor:Point|null=null,selection:Selection|null=null,selectionBusy=false,ready=false;
   const drawSelection=()=>{
     layer.width=Math.round(innerWidth*devicePixelRatio);layer.height=Math.round(innerHeight*devicePixelRatio);
+    layerContext.drawImage(composite,0,0,layer.width,layer.height);
+    drawCaptureSelection(layerContext,innerWidth,innerHeight,devicePixelRatio,selection);
     if(selection){
       const sx=composite.width/innerWidth,sy=composite.height/innerHeight;
-      layerContext.strokeStyle='#76e0c2';layerContext.lineWidth=2*devicePixelRatio;layerContext.strokeRect(selection.x*devicePixelRatio,selection.y*devicePixelRatio,selection.width*devicePixelRatio,selection.height*devicePixelRatio);
       hint.textContent=`${Math.round(selection.width*sx)} × ${Math.round(selection.height*sy)} px · 놓으면 클립보드 복사 + 파일 저장 · Esc 취소`;
     }
   };
   const load=(target:HTMLImageElement,data:string)=>new Promise<void>((resolve,reject)=>{target.onload=()=>resolve();target.onerror=()=>reject(new Error('캡처 이미지를 불러올 수 없습니다.'));target.src=data;});
   void Promise.all([load(snapshot,source.data),load(ink,source.inkData)]).then(async()=>{
     composite.width=snapshot.width;composite.height=snapshot.height;compositeContext.drawImage(snapshot,0,0);compositeContext.drawImage(ink,0,0,composite.width,composite.height);
-    await window.hpen.setCaptureComposite(composite.toDataURL('image/png'));ready=true;layer.dataset.ready='true';drawSelection();
+    ready=true;layer.dataset.ready='true';drawSelection();
   }).catch(error=>{hint.textContent=`${String(error)} · Esc로 취소하세요.`;});
-  layer.onpointerdown=e=>{if(!ready||selectionBusy||e.button!==0)return;anchor={x:e.clientX,y:e.clientY};selection=null;if(e.isTrusted)layer.setPointerCapture(e.pointerId);};
+  layer.onpointerdown=e=>{if(!ready||selectionBusy||e.button!==0)return;anchor={x:e.clientX,y:e.clientY};selection=null;drawSelection();if(e.isTrusted)layer.setPointerCapture(e.pointerId);};
   layer.onpointermove=e=>{if(!anchor||selectionBusy)return;selection=selectionRect(anchor,{x:e.clientX,y:e.clientY},innerWidth,innerHeight);drawSelection();};
   layer.onpointerup=async e=>{
     if(!anchor||selectionBusy)return;selection=selectionRect(anchor,{x:e.clientX,y:e.clientY},innerWidth,innerHeight);anchor=null;
     if(selection.width<2||selection.height<2){hint.textContent='너비와 높이가 2px 이상인 영역을 다시 선택하세요.';return;}
     selectionBusy=true;hint.textContent='복사 및 저장 중…';
-    try{await window.hpen.commitCapture(selection);}catch(error){selectionBusy=false;hint.textContent=String(error);}
+    try{
+      const pixels=pixelSelection(selection,source.logical,{width:composite.width,height:composite.height});
+      const crop=document.createElement('canvas');crop.width=pixels.width;crop.height=pixels.height;
+      crop.getContext('2d')!.drawImage(composite,pixels.x,pixels.y,pixels.width,pixels.height,0,0,pixels.width,pixels.height);
+      await window.hpen.commitCapture(selection,crop.toDataURL('image/png'));
+    }catch(error){selectionBusy=false;hint.textContent=String(error);}
   };
   layer.onpointercancel=()=>{anchor=null;selection=null;if(ready)drawSelection();};
 }

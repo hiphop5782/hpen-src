@@ -19,7 +19,7 @@ let shortcut = '';
 let inputShortcut = '';
 let captureShortcut='';
 let captureShortcutOK=false;
-if (!app.requestSingleInstanceLock()) app.quit();
+if (!smoke && !app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if(overlay) { overlay.show(); overlay.focus(); } });
   app.whenReady().then(async () => {
@@ -145,6 +145,18 @@ else {
       return ignore;
     });
     ipcMain.handle('hide', event => { trusted(event); const owner = BrowserWindow.fromWebContents(event.sender)!; owner.hide(); });
+    ipcMain.handle('end-ink', async event => {
+      trusted(event);
+      const owner=BrowserWindow.fromWebContents(event.sender)!;
+      if(owner!==overlay)throw new Error('Annotation only');
+      // Conceal the cached native surface until Chromium has committed the empty
+      // renderer frame. A requestAnimationFrame alone does not wait for this.
+      owner.setOpacity(0);owner.hide();
+      try {
+        owner.webContents.invalidate();
+        await owner.webContents.capturePage(undefined,{stayHidden:true,stayAwake:true});
+      } finally {if(!owner.isDestroyed())owner.setOpacity(1);}
+    });
     ipcMain.handle('pin', (event, pin: boolean) => { trusted(event); win.setAlwaysOnTop(Boolean(pin)); });
     ipcMain.handle('export', async (event, data: string, copy: boolean) => {
       trusted(event);
