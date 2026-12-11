@@ -23,8 +23,8 @@ npm run build:installer
 
 | 결과 | 위치 |
 |---|---|
-| 설치 없이 실행하는 EXE | `release/hPen-Portable-3.0.8-x64.exe` |
-| 설치 프로그램 | `release/hPen-Setup-3.0.8-x64.exe` |
+| 설치 없이 실행하는 EXE | `release/hPen-Portable-3.0.9-x64.exe` |
+| 설치 프로그램 | `release/hPen-Setup-3.0.9-x64.exe` |
 | 실행 폴더 | `release/win-unpacked/hPen.exe` |
 
 버전은 `package.json`의 version에 따라 바뀝니다. 설치는 사용자 단위이고 설치 위치 선택, 바탕 화면/시작 메뉴 바로가기를 지원합니다. 완료 후 자동 실행하지 않습니다. 삭제할 때 사용자 설정·캡처 파일은 자동 삭제하지 않습니다.

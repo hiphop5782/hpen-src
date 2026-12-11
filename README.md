@@ -1,6 +1,6 @@
 # hPen Remaster
 
-Windows 화면에 직접 필기하고 영역 캡처와 실시간 돋보기를 사용하는 강의·발표 보조 프로그램입니다. **3.0.8은 기존 Java hPen 3.0.7 이후의 Electron 기반 리마스터**로, 개발 버전 0.1.0~0.1.4의 개선을 포함합니다.
+Windows 화면에 직접 필기하고 영역 캡처와 실시간 돋보기를 사용하는 강의·발표 보조 프로그램입니다. **3.0.9는 기존 Java hPen 3.0.7 이후의 Electron 기반 리마스터**로, 텍스트 편집 충돌 방지와 캡처 결과의 마우스 커서 제거를 포함합니다.
 
 ## 다운로드와 실행
 
@@ -8,8 +8,8 @@ Windows 11 x64에서 제작·검증했습니다. Java·Node.js 별도 설치 없
 
 | 파일 | 용도 |
 |---|---|
-| [hPen-Portable-3.0.8-x64.exe](https://github.com/hiphop5782/hpen-src/releases/download/3.0.8/hPen-Portable-3.0.8-x64.exe) | 설치 없이 실행 |
-| [hPen-Setup-3.0.8-x64.exe](https://github.com/hiphop5782/hpen-src/releases/download/3.0.8/hPen-Setup-3.0.8-x64.exe) | 설치 위치와 바탕 화면·시작 메뉴 바로가기 선택 |
+| [hPen-Portable-3.0.9-x64.exe](https://github.com/hiphop5782/hpen-src/releases/download/3.0.9/hPen-Portable-3.0.9-x64.exe) | 설치 없이 실행 |
+| [hPen-Setup-3.0.9-x64.exe](https://github.com/hiphop5782/hpen-src/releases/download/3.0.9/hPen-Setup-3.0.9-x64.exe) | 설치 위치와 바탕 화면·시작 메뉴 바로가기 선택 |
 
 [최신 릴리스](https://github.com/hiphop5782/hpen-src/releases/latest)에서 하나를 받으세요. 업데이트 전 기존 hPen을 **트레이 메뉴 → 종료**로 완전히 닫습니다. 설치는 사용자 단위이며 완료 후 자동 실행하지 않습니다. 실행 파일은 코드 서명되지 않아 Windows에서 게시자 확인 안내가 나타날 수 있습니다.
 

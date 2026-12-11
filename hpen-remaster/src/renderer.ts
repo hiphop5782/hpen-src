@@ -282,15 +282,17 @@ canvas.addEventListener('pointerdown', e => {
     if(e.isTrusted) canvas.setPointerCapture(e.pointerId);
     return;
   }
-  let textIndex=-1;
-  for(let index=shapes.length-1;index>=0;index--) if(shapes[index].tool==='text'&&shapeHitTest(shapes[index],p)){textIndex=index;break;}
-  if(textIndex>=0) {
-    const originals=shapes.slice(),shape=originals[textIndex];editingText={index:textIndex,originals};
-    shapes=originals.filter((_,index)=>index!==textIndex);
-    openTextEditor(shape.points[0],canvasPosition(shape.points[0]),shape.text||'',shape.color,shape.fontSize||28);return;
-  }
-  if (tool === 'text') { e.preventDefault();const rect=canvas.getBoundingClientRect();openTextEditor(p,{x:e.clientX-rect.left,y:e.clientY-rect.top}); return; }
   const activeTool=heldTools.size===1 ? legacyTools[Array.from(heldTools)[0]] : tool;
+  if(activeTool==='text') {
+    let textIndex=-1;
+    for(let index=shapes.length-1;index>=0;index--) if(shapes[index].tool==='text'&&shapeHitTest(shapes[index],p)){textIndex=index;break;}
+    if(textIndex>=0) {
+      const originals=shapes.slice(),shape=originals[textIndex];editingText={index:textIndex,originals};
+      shapes=originals.filter((_,index)=>index!==textIndex);
+      openTextEditor(shape.points[0],canvasPosition(shape.points[0]),shape.text||'',shape.color,shape.fontSize||28);return;
+    }
+    e.preventDefault();const rect=canvas.getBoundingClientRect();openTextEditor(p,{x:e.clientX-rect.left,y:e.clientY-rect.top});return;
+  }
   draft = { tool:activeTool, color: el<HTMLInputElement>('color').value, width: Number(el<HTMLInputElement>('width').value), points: [p] };
   if(e.isTrusted) canvas.setPointerCapture(e.pointerId);
 });
@@ -361,7 +363,11 @@ window.hpen.on('shortcut-state',key=>{
 });
 editor.addEventListener('input',resizeTextEditor);
 editor.addEventListener('wheel',e=>{e.preventDefault();textSize.value=String(Math.max(Number(textSize.min),Math.min(Number(textSize.max),Number(textSize.value)+(e.deltaY<0?2:-2))));textSize.dispatchEvent(new Event('input'));},{passive:false});
-document.addEventListener('pointerdown',e=>{if(!editor.hidden&&e.target!==editor&&e.target!==canvas)finishTextEditing();},true);
+document.addEventListener('pointerdown',e=>{
+  if(editor.hidden||e.target===editor)return;
+  finishTextEditing();
+  if(e.target===canvas){e.preventDefault();e.stopImmediatePropagation();}
+},true);
 el('hide').onclick=()=>{ stop(); void window.hpen.hide(); };
 el('pin').onclick=()=>{ pinned=!pinned; void window.hpen.pin(pinned); el('pin').classList.toggle('selected',pinned); };
 el('undo').onclick=()=>{ commitText(); const previous=history.pop(); if(previous) { future.push(shapes.slice()); shapes=previous;draw(); } };
@@ -392,11 +398,11 @@ async function beginInkCapture() {
   finally{captureStarting=false;if(captureButton)captureButton.disabled=false;}
 }
 let captureSelectionLayer:HTMLCanvasElement|null=null;
-function removeCaptureSelection() {captureSelectionLayer?.remove();captureSelectionLayer=null;document.getElementById('captureSelectionHint')?.remove();}
+function removeCaptureSelection() {captureSelectionLayer?.remove();captureSelectionLayer=null;document.body.classList.remove('capture-selecting');document.getElementById('captureSelectionHint')?.remove();}
 function showCaptureSelection(source:{data:string;inkData:string;logical:{width:number;height:number}}) {
   removeCaptureSelection();
   const layer=document.createElement('canvas'),layerContext=layer.getContext('2d')!,hint=document.createElement('div'),snapshot=new Image(),ink=new Image(),composite=document.createElement('canvas'),compositeContext=composite.getContext('2d')!;
-  captureSelectionLayer=layer;layer.className='capture-selection-layer';hint.id='captureSelectionHint';hint.textContent='영역을 드래그하세요 · Esc 취소 · 선택하면 복사 및 파일 저장';document.body.append(layer,hint);
+  captureSelectionLayer=layer;document.body.classList.add('capture-selecting');layer.className='capture-selection-layer';hint.id='captureSelectionHint';hint.textContent='영역을 드래그하세요 · Esc 취소 · 선택하면 복사 및 파일 저장';document.body.append(layer,hint);
   let anchor:Point|null=null,selection:Selection|null=null,selectionBusy=false,ready=false;
   const drawSelection=()=>{
     layer.width=Math.round(innerWidth*devicePixelRatio);layer.height=Math.round(innerHeight*devicePixelRatio);

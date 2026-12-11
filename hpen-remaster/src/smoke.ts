@@ -191,6 +191,9 @@ export async function runSmoke(panel: BrowserWindow, invokeModeShortcut: () => v
   await new Promise(r=>setTimeout(r,100));
   assert.ok(await js(`(()=>{const c=document.getElementById('canvas'),d=c.getContext('2d').getImageData(Math.round(${textLocation.x}*devicePixelRatio),Math.round(${textLocation.y}*devicePixelRatio),Math.round(120*devicePixelRatio),Math.round(45*devicePixelRatio)).data;for(let i=3;i<d.length;i+=4)if(d[i]>100)return true;return false})()`));
   assert.equal(await js('document.querySelector(`[data-tool="pen"]`).classList.contains("selected")'),true);
+  await js(`(()=>{const c=document.getElementById('canvas');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:${textLocation.x+5},clientY:${textLocation.y+10},button:0,pointerId:10}));c.dispatchEvent(new PointerEvent('pointercancel',{pointerId:10}));})()`);
+  assert.equal(await js('document.getElementById("editor").hidden'),true);
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyT',key:'t',bubbles:true}))`);
   await js(`(()=>{const c=document.getElementById('canvas');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:${textLocation.x+5},clientY:${textLocation.y+10},button:0,pointerId:10}));})()`);
   assert.equal(await js('document.getElementById("editor").value'),'한글');
   assert.equal(await js('document.getElementById("textSize").value'),'44');
@@ -201,16 +204,18 @@ export async function runSmoke(panel: BrowserWindow, invokeModeShortcut: () => v
   assert.equal(await js('document.getElementById("editor").hidden'),true);
   assert.equal(await js('document.querySelector(`[data-tool="pen"]`).classList.contains("selected")'),true);
   await js('document.getElementById("undo").click()');await new Promise(r=>setTimeout(r,150));
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyT',key:'t',bubbles:true}))`);
   await js(`(()=>{const c=document.getElementById('canvas');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:${textLocation.x+5},clientY:${textLocation.y+10},button:0,pointerId:12}));})()`);
   assert.equal(await js('document.getElementById("editor").value'),'한글');
   assert.equal(await js('document.getElementById("textSize").value'),'44');
   await js(`document.getElementById('editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',ctrlKey:true,bubbles:true}))`);
   await js('document.getElementById("redo").click()');await new Promise(r=>setTimeout(r,150));
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown',{code:'KeyT',key:'t',bubbles:true}))`);
   await js(`(()=>{const c=document.getElementById('canvas');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:${textLocation.x+5},clientY:${textLocation.y+10},button:0,pointerId:13}));})()`);
   assert.equal(await js('document.getElementById("editor").value'),'수정');
   assert.equal(await js('document.getElementById("textSize").value'),'52');
   await js(`document.getElementById('editor').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',ctrlKey:true,bubbles:true}))`);
-  checks.push('focused transparent textarea accepts Korean text and preserves editable font size with undo/redo');
+  checks.push('text editing starts only in text mode, finishes on outside click, and preserves font size with undo/redo');
   const zoomBefore=Number(await js('document.getElementById("zoom").value'));
   await js(`(()=>{const c=document.getElementById('canvas');c.dispatchEvent(new WheelEvent('wheel',{deltaY:-120,ctrlKey:true,bubbles:true}));})()`);
   await waitFor('document.body.classList.contains("magnifying")');
@@ -364,7 +369,9 @@ export async function runSmoke(panel: BrowserWindow, invokeModeShortcut: () => v
     assert.equal(inkSource.includesInk,true);
     assert.ok(inkSource.inkData);
     assert.equal(await js('document.body.classList.contains("capture-snapshot")'),true);
+    assert.equal(await js('document.body.classList.contains("capture-selecting")'),true);
     assert.equal(await js('getComputedStyle(document.querySelector(".tools")).display'),'none');
+    assert.equal(await js('getComputedStyle(document.querySelector(".capture-selection-layer")).cursor'),'crosshair');
     assert.equal(await js('document.querySelector(".capture-selection-layer").getContext("2d").getImageData(10,10,1,1).data[3]'),255);
     const sourceImage=nativeImage.createFromDataURL(inkSource.inkData!),probe=sourceImage.toBitmap();
     let capturedInk=false;for(let index=0;index<probe.length;index+=4)if(probe[index]>200&&probe[index+1]<80&&probe[index+2]>200){capturedInk=true;break;}
@@ -372,7 +379,8 @@ export async function runSmoke(panel: BrowserWindow, invokeModeShortcut: () => v
     await new Promise(r=>setTimeout(r,100));
     await js(`(()=>{const c=document.querySelector('.capture-selection-layer');c.dispatchEvent(new PointerEvent('pointerdown',{clientX:20,clientY:30,button:0,pointerId:93}));c.dispatchEvent(new PointerEvent('pointerup',{clientX:120,clientY:90,button:0,pointerId:93}));})()`);
     await waitFor('document.querySelector(".capture-selection-layer") === null && document.getElementById("status").textContent.includes("저장 완료")');
-    checks.push('plain Backquote composites ink and saves inside the same overlay without hiding it');
+    assert.equal(await js('document.body.classList.contains("capture-selecting")'),false);
+    checks.push('plain Backquote hides the captured cursor, restores a selection crosshair, and saves ink in the same overlay');
     await captureController.beginCapture();
     let capture=await waitCapture();
     assert.ok(capture);

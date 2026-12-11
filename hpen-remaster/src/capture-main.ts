@@ -11,11 +11,20 @@ export function installCapture(options:{ trusted:(e:Electron.IpcMainInvokeEvent)
   const pageReady=Promise.all(['capture.html','capture.css','capture.js'].map(file=>readFile(path.join(__dirname,file),'utf8')))
     .then(([html,css,script])=>capturePageURL(html,css,script,randomBytes(18).toString('base64')));
   void pageReady.catch(()=>{});
-  let panel:BrowserWindow|null=null,image:Electron.NativeImage|null=null,inlineImage:Electron.NativeImage|null=null;
+  let panel:BrowserWindow|null=null,cursorShield:BrowserWindow|null=null,image:Electron.NativeImage|null=null,inlineImage:Electron.NativeImage|null=null;
   let logical={width:1,height:1},inlineLogical={width:1,height:1},inlineExpected={width:1,height:1},inkData:string|null=null,includesInk=false,busy=false,inline=false;
   const checkPanel=(e:Electron.IpcMainInvokeEvent)=>{if(!panel || e.sender!==panel.webContents || e.senderFrame!==panel.webContents.mainFrame) throw new Error('Capture only');};
   const checkCapture=(e:Electron.IpcMainInvokeEvent)=>{if(inline)options.trusted(e);else checkPanel(e);};
-  function close(message?:string) { const old=panel,wasInline=inline;panel=null;image=null;inlineImage=null;inkData=null;includesInk=false;inline=false;if(wasInline)options.hideInline();old?.destroy();options.restore(message); }
+  function close(message?:string) { const old=panel,wasInline=inline;panel=null;cursorShield?.hide();image=null;inlineImage=null;inkData=null;includesInk=false;inline=false;if(wasInline)options.hideInline();old?.destroy();options.restore(message); }
+  async function hideCapturedCursor(display:Electron.Display) {
+    if(!cursorShield||cursorShield.isDestroyed()) {
+      cursorShield=new BrowserWindow({...display.bounds,frame:false,transparent:true,backgroundColor:'#00000000',show:false,focusable:false,resizable:false,alwaysOnTop:true,skipTaskbar:true,hasShadow:false,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
+      cursorShield.setMenuBarVisibility(false);cursorShield.setAlwaysOnTop(true,'screen-saver');
+      cursorShield.webContents.setWindowOpenHandler(()=>({action:'deny'}));cursorShield.webContents.on('will-navigate',e=>e.preventDefault());
+      await cursorShield.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<!doctype html><style>html,body{position:fixed;inset:0;margin:0;background:transparent;cursor:none!important}</style>')}`);
+    }
+    cursorShield.setBounds(display.bounds);cursorShield.showInactive();cursorShield.moveTop();
+  }
   async function beginCapture(requestedInkData?:string,backgroundIncluded=false) {
     if(busy || panel || inline) return;busy=true;
     const started=performance.now();
@@ -38,13 +47,14 @@ export function installCapture(options:{ trusted:(e:Electron.IpcMainInvokeEvent)
       }
       // Wait for the toolbar-only visibility change, or for the whole overlay
       // to leave the clean global-capture snapshot.
+      await hideCapturedCursor(d);
       await new Promise(r=>setTimeout(r,40));
       await trace('reading screen image');
       let timer:ReturnType<typeof setTimeout>|undefined;
       const sources=await Promise.race([
         desktopCapturer.getSources({types:['screen'],thumbnailSize:{width:Math.round(d.size.width*d.scaleFactor),height:Math.round(d.size.height*d.scaleFactor)}}),
         new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error('화면 캡처 응답 시간이 초과되었습니다. 다시 시도하세요.')),12000);})
-      ]).finally(()=>clearTimeout(timer));
+      ]).finally(()=>{clearTimeout(timer);cursorShield?.hide();});
       const source=sources.find(s=>s.display_id===String(d.id));
       if(!source || source.thumbnail.isEmpty()) throw new Error('화면을 캡처할 수 없습니다.');
       image=source.thumbnail;logical={width:d.bounds.width,height:d.bounds.height};
